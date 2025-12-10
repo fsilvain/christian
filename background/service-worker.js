@@ -27,6 +27,9 @@ async function handleMessage(message, sender) {
     case 'ANALYZE_CONVERSATION':
       return await handleAnalyzeConversation(message.data);
 
+    case 'ANALYZE_AND_RANK':
+      return await handleAnalyzeAndRank(message.data, sender.tab?.id);
+
     case 'RANK_PRODUCTS':
       return await handleRankProducts(message.data, sender.tab?.id);
 
@@ -91,6 +94,83 @@ async function storeAnalysis(analysis, url, messageCount) {
       status: 'ready'
     }
   });
+}
+
+/**
+ * Analyze current product AND rank alternatives - comprehensive analysis
+ */
+async function handleAnalyzeAndRank(data, tabId) {
+  const { products, currentProduct, url, isDetailPage } = data;
+
+  // Get ChatGPT context
+  const context = await storage.get('chatgpt_context');
+  if (!context || !context.isProductResearch) {
+    console.log('[Background] No shopping context found');
+    if (tabId) {
+      chrome.tabs.sendMessage(tabId, {
+        type: 'NO_CONTEXT',
+        message: 'No shopping research detected. Start a conversation on ChatGPT about what you\'re looking for!'
+      });
+    }
+    return { success: false, error: 'No shopping context' };
+  }
+
+  // Get API key
+  const apiKey = await storage.get('apiKey');
+  if (!apiKey) {
+    console.error('[Background] No API key configured');
+    if (tabId) {
+      chrome.tabs.sendMessage(tabId, {
+        type: 'NO_API_KEY',
+        message: 'Please configure your OpenAI API key in settings.'
+      });
+    }
+    return { success: false, error: 'No API key' };
+  }
+
+  const client = new OpenAIClient(apiKey);
+  const shoppingIntent = context.shoppingIntent || {};
+
+  try {
+    let currentProductAnalysis = null;
+    let recommendations = null;
+
+    // If on a detail page, analyze the current product
+    if (isDetailPage && currentProduct) {
+      console.log('[Background] Analyzing current product:', currentProduct.name?.substring(0, 50));
+      currentProductAnalysis = await client.analyzeProduct(shoppingIntent, currentProduct);
+    }
+
+    // Rank all products on the page
+    if (products.length > 0) {
+      console.log(`[Background] Ranking ${products.length} products`);
+      recommendations = await client.rankProducts(shoppingIntent, products);
+    }
+
+    // Send comprehensive results to content script
+    if (tabId) {
+      chrome.tabs.sendMessage(tabId, {
+        type: 'ANALYSIS_COMPLETE',
+        data: {
+          context: context,
+          currentProduct: currentProduct,
+          currentProductAnalysis: currentProductAnalysis,
+          recommendations: recommendations
+        }
+      });
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.error('[Background] Analysis failed:', error);
+    if (tabId) {
+      chrome.tabs.sendMessage(tabId, {
+        type: 'ANALYSIS_ERROR',
+        error: error.message
+      });
+    }
+    return { success: false, error: error.message };
+  }
 }
 
 /**
@@ -178,7 +258,7 @@ function performBasicAnalysis(conversation) {
 }
 
 /**
- * Handle product ranking request from shopping pages
+ * Handle product ranking request from shopping pages (legacy support)
  */
 async function handleRankProducts(data, tabId) {
   const { products, url } = data;
@@ -219,7 +299,8 @@ async function handleRankProducts(data, tabId) {
     if (tabId) {
       chrome.tabs.sendMessage(tabId, {
         type: 'PRODUCTS_RANKED',
-        data: ranked
+        data: ranked,
+        context: context
       });
     }
     
