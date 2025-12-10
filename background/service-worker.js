@@ -126,11 +126,11 @@ async function handleAnalyzePage(data, tabId) {
     
     console.log('[Background] Page analysis result:', analysis);
 
-    if (!analysis.isShoppingPage && !analysis.isProductPage) {
+    if (!analysis.isRelevantToShopping && !analysis.isProductPage) {
       if (tabId) {
         chrome.tabs.sendMessage(tabId, { type: 'NOT_A_SHOPPING_PAGE' });
       }
-      return { success: true, isShoppingPage: false };
+      return { success: true, isRelevantToShopping: false };
     }
 
     // Send results to content script
@@ -142,7 +142,10 @@ async function handleAnalyzePage(data, tabId) {
           currentProduct: analysis.product,
           productAnalysis: analysis.productAnalysis,
           recommendations: analysis.recommendations,
-          pageType: analysis.pageType
+          pageType: analysis.pageType,
+          brandDetected: analysis.brandDetected,
+          relevanceReason: analysis.relevanceReason,
+          suggestedAction: analysis.suggestedAction
         }
       });
     }
