@@ -1,117 +1,174 @@
 // Content Script for Shopping Pages
-// Detects products, analyzes them against ChatGPT context, and displays recommendations
-
-const shoppingDomains = [
-  'amazon.com', 'amazon.co.uk', 'amazon.ca', 'amazon.de', 'amazon.fr', 'amazon.es', 'amazon.it',
-  'bestbuy.com',
-  'target.com',
-  'walmart.com',
-  'ebay.com',
-  'newegg.com',
-  'bhphotovideo.com',
-  'adorama.com',
-  'costco.com',
-  'homedepot.com',
-  'lowes.com'
-];
+// Uses AI to detect if ANY page is a shopping/product page and analyze it
 
 let popup = null;
-let hasShownPopup = false;
+let hasAnalyzed = false;
 
-// Check if we're on a shopping page
-if (isShoppingPage()) {
-  console.log('[ChatShop] Shopping page detected:', window.location.hostname);
-  initializeProductAnalysis();
+// Skip ChatGPT pages (handled by chatgpt.js)
+const hostname = window.location.hostname;
+if (hostname === 'chat.openai.com' || hostname === 'chatgpt.com') {
+  console.log('[ChatShop] Skipping ChatGPT page (handled separately)');
+} else {
+  console.log('[ChatShop] Product script loaded on:', hostname);
+  initializePageAnalysis();
 }
 
-function isShoppingPage() {
-  const hostname = window.location.hostname;
-  return shoppingDomains.some(domain => hostname.includes(domain));
-}
-
-async function initializeProductAnalysis() {
+async function initializePageAnalysis() {
   // Wait for page to be ready
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', runAnalysis);
+    document.addEventListener('DOMContentLoaded', () => setTimeout(analyzeCurrentPage, 1500));
   } else {
-    // Small delay to ensure dynamic content loads
-    setTimeout(runAnalysis, 1500);
+    // Delay to let dynamic content load
+    setTimeout(analyzeCurrentPage, 1500);
   }
 }
 
-async function runAnalysis() {
+async function analyzeCurrentPage() {
+  if (hasAnalyzed) return;
+  hasAnalyzed = true;
+
+  console.log('[ChatShop] Analyzing page...');
+
   try {
-    // First, get the ChatGPT context
+    // First check if we have shopping context from ChatGPT
     const context = await getShoppingContext();
     
     if (!context || !context.isProductResearch) {
-      console.log('[ChatShop] No shopping research context found');
-      showNoContextMessage();
+      console.log('[ChatShop] No shopping context from ChatGPT - skipping analysis');
       return;
     }
 
     console.log('[ChatShop] Shopping context found:', context.shoppingIntent?.productType);
 
-    // Extract products from the page
-    const parser = new ProductParser();
-    const products = await parser.extractProducts();
+    // Extract page data for AI analysis
+    const pageData = extractPageData();
+    console.log('[ChatShop] Page data extracted:', pageData.title);
 
-    if (products.length === 0) {
-      console.log('[ChatShop] No products found on page');
-      return;
-    }
-
-    console.log(`[ChatShop] Found ${products.length} products`);
-
-    // Determine if this is a product detail page or listing page
-    const isDetailPage = isProductDetailPage();
-    const currentProduct = isDetailPage ? products[0] : null;
-
-    // Request analysis from background
+    // Send to background for AI-powered analysis
     chrome.runtime.sendMessage({
-      type: 'ANALYZE_AND_RANK',
+      type: 'ANALYZE_PAGE',
       data: {
-        products,
-        currentProduct,
+        pageData,
         url: window.location.href,
-        isDetailPage
+        hostname: window.location.hostname
       }
     });
 
   } catch (error) {
-    console.error('[ChatShop] Error in product analysis:', error);
+    console.error('[ChatShop] Error analyzing page:', error);
   }
 }
 
-function isProductDetailPage() {
-  const url = window.location.href;
-  const hostname = window.location.hostname;
+/**
+ * Extract relevant data from the page for AI analysis
+ */
+function extractPageData() {
+  const data = {
+    title: document.title,
+    url: window.location.href,
+    hostname: window.location.hostname,
+    products: [],
+    pageText: '',
+    hasStructuredData: false,
+    structuredProducts: []
+  };
 
-  // Amazon product pages
-  if (hostname.includes('amazon.') && url.includes('/dp/')) return true;
-  if (hostname.includes('amazon.') && url.includes('/gp/product/')) return true;
+  // Try to get structured product data (JSON-LD)
+  const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
+  for (const script of jsonLdScripts) {
+    try {
+      const parsed = JSON.parse(script.textContent);
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of items) {
+        if (item['@type'] === 'Product' || item['@type']?.includes('Product')) {
+          data.hasStructuredData = true;
+          data.structuredProducts.push({
+            name: item.name || '',
+            description: (item.description || '').substring(0, 300),
+            price: extractPriceFromSchema(item),
+            brand: item.brand?.name || item.brand || '',
+            url: item.url || window.location.href
+          });
+        }
+      }
+    } catch (e) {
+      // Ignore parse errors
+    }
+  }
 
-  // Best Buy product pages
-  if (hostname.includes('bestbuy.com') && url.includes('/site/') && url.includes('.p?')) return true;
+  // Get page text for context (limited)
+  const mainContent = document.querySelector('main, article, [role="main"], .product, #product') || document.body;
+  data.pageText = mainContent.textContent
+    .replace(/\s+/g, ' ')
+    .trim()
+    .substring(0, 2000);
 
-  // Target product pages
-  if (hostname.includes('target.com') && url.includes('/-/A-')) return true;
+  // Try common product selectors
+  const priceElements = document.querySelectorAll('[class*="price"], [id*="price"], .money, [data-price]');
+  const hasPrice = priceElements.length > 0;
 
-  // Walmart product pages
-  if (hostname.includes('walmart.com') && url.includes('/ip/')) return true;
+  const addToCartButtons = document.querySelectorAll(
+    '[class*="add-to-cart"], [id*="add-to-cart"], [class*="addtocart"], ' +
+    'button[name="add"], [class*="buy-now"], [data-action="add-to-cart"]'
+  );
+  const hasAddToCart = addToCartButtons.length > 0;
 
-  // eBay item pages
-  if (hostname.includes('ebay.com') && url.includes('/itm/')) return true;
+  // Extract visible product info
+  const h1 = document.querySelector('h1');
+  if (h1) {
+    data.products.push({
+      name: h1.textContent.trim().substring(0, 200),
+      price: extractVisiblePrice(),
+      url: window.location.href,
+      description: extractDescription()
+    });
+  }
 
-  // Newegg product pages
-  if (hostname.includes('newegg.com') && url.includes('/p/')) return true;
+  data.likelyProductPage = hasPrice || hasAddToCart || data.hasStructuredData;
 
-  // Check for common product page indicators
-  const hasProductSchema = !!document.querySelector('script[type="application/ld+json"]');
-  const hasSingleProduct = document.querySelectorAll('[data-component-type="s-search-result"]').length === 0;
-  const hasAddToCart = !!document.querySelector('[id*="add-to-cart"], [class*="add-to-cart"], button[name="add-to-cart"]');
+  return data;
+}
 
-  return hasProductSchema && hasSingleProduct && hasAddToCart;
+function extractPriceFromSchema(schema) {
+  if (schema.offers?.price) return parseFloat(schema.offers.price);
+  if (schema.offers?.[0]?.price) return parseFloat(schema.offers[0].price);
+  if (schema.price) return parseFloat(schema.price);
+  return null;
+}
+
+function extractVisiblePrice() {
+  const priceSelectors = [
+    '.price', '[class*="price"]', '.money', '[data-price]',
+    '[class*="Price"]', '.product-price', '#price'
+  ];
+  
+  for (const selector of priceSelectors) {
+    const el = document.querySelector(selector);
+    if (el) {
+      const text = el.textContent;
+      const match = text.match(/[\$€£]?\s*[\d,]+\.?\d*/);
+      if (match) {
+        return parseFloat(match[0].replace(/[^\d.]/g, ''));
+      }
+    }
+  }
+  return null;
+}
+
+function extractDescription() {
+  const descSelectors = [
+    '[class*="description"]', '[id*="description"]',
+    '.product-description', '#product-description',
+    '[class*="product-info"]', '.product-details'
+  ];
+  
+  for (const selector of descSelectors) {
+    const el = document.querySelector(selector);
+    if (el && el.textContent.trim().length > 20) {
+      return el.textContent.trim().substring(0, 500);
+    }
+  }
+  return '';
 }
 
 async function getShoppingContext() {
@@ -122,61 +179,36 @@ async function getShoppingContext() {
   });
 }
 
-function showNoContextMessage() {
-  // Only show once per page load
-  if (hasShownPopup) return;
-  hasShownPopup = true;
-
-  if (!popup) {
-    popup = new HoneyPopup();
-  }
-
-  popup.show({
-    context: null,
-    currentProduct: null,
-    recommendations: null,
-    analysis: null
-  });
-}
-
 // Listen for responses from background
 chrome.runtime.onMessage.addListener((message) => {
   console.log('[ChatShop] Received message:', message.type);
 
   switch (message.type) {
-    case 'ANALYSIS_COMPLETE':
-      displayFullAnalysis(message.data);
+    case 'PAGE_ANALYSIS_COMPLETE':
+      displayAnalysis(message.data);
       break;
 
-    case 'PRODUCTS_RANKED':
-      // Legacy support - wrap in new format
-      displayFullAnalysis({
-        context: message.context,
-        currentProduct: null,
-        currentProductAnalysis: null,
-        recommendations: message.data
-      });
+    case 'NOT_A_SHOPPING_PAGE':
+      console.log('[ChatShop] AI determined this is not a shopping page');
       break;
 
     case 'NO_CONTEXT':
-      showNoContextMessage();
+      console.log('[ChatShop] No shopping context available');
       break;
 
     case 'NO_API_KEY':
-      showError('Please configure your OpenAI API key in ChatShop settings.');
+      console.log('[ChatShop] No API key configured');
+      showSetupPrompt();
       break;
 
-    case 'RANKING_ERROR':
     case 'ANALYSIS_ERROR':
-      showError(message.error || 'An error occurred during analysis.');
+      console.error('[ChatShop] Analysis error:', message.error);
       break;
   }
 });
 
-function displayFullAnalysis(data) {
-  // Only show once per page load (unless updated)
-  if (hasShownPopup && !data.isUpdate) return;
-  hasShownPopup = true;
+function displayAnalysis(data) {
+  console.log('[ChatShop] Displaying analysis:', data);
 
   if (!popup) {
     popup = new HoneyPopup();
@@ -186,17 +218,21 @@ function displayFullAnalysis(data) {
     context: data.context,
     currentProduct: data.currentProduct,
     recommendations: data.recommendations,
-    analysis: data.currentProductAnalysis
+    analysis: data.productAnalysis
   });
 }
 
-function showError(message) {
-  const errorDiv = document.createElement('div');
-  errorDiv.style.cssText = `
+function showSetupPrompt() {
+  // Only show once
+  if (document.getElementById('chatshop-setup-prompt')) return;
+
+  const prompt = document.createElement('div');
+  prompt.id = 'chatshop-setup-prompt';
+  prompt.style.cssText = `
     position: fixed;
-    top: 20px;
+    bottom: 20px;
     right: 20px;
-    background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+    background: linear-gradient(135deg, #7c3aed 0%, #6366f1 100%);
     color: white;
     padding: 16px 20px;
     border-radius: 12px;
@@ -205,25 +241,26 @@ function showError(message) {
     box-shadow: 0 8px 24px rgba(0,0,0,0.3);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-size: 14px;
-    line-height: 1.5;
+    cursor: pointer;
   `;
   
-  errorDiv.innerHTML = `
-    <div style="display: flex; align-items: flex-start; gap: 12px;">
-      <span style="font-size: 20px;">⚠️</span>
+  prompt.innerHTML = `
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <span style="font-size: 24px;">🎯</span>
       <div>
-        <strong style="display: block; margin-bottom: 4px;">ChatShop</strong>
-        ${message}
+        <strong style="display: block;">ChatShop</strong>
+        <span style="opacity: 0.9;">Click to configure API key</span>
       </div>
     </div>
   `;
   
-  document.body.appendChild(errorDiv);
+  prompt.addEventListener('click', () => {
+    chrome.runtime.openOptionsPage();
+    prompt.remove();
+  });
 
-  setTimeout(() => {
-    errorDiv.style.transition = 'opacity 0.3s, transform 0.3s';
-    errorDiv.style.opacity = '0';
-    errorDiv.style.transform = 'translateX(20px)';
-    setTimeout(() => errorDiv.remove(), 300);
-  }, 5000);
+  document.body.appendChild(prompt);
+
+  // Auto-dismiss after 10 seconds
+  setTimeout(() => prompt.remove(), 10000);
 }

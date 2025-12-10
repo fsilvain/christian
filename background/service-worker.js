@@ -27,11 +27,8 @@ async function handleMessage(message, sender) {
     case 'ANALYZE_CONVERSATION':
       return await handleAnalyzeConversation(message.data);
 
-    case 'ANALYZE_AND_RANK':
-      return await handleAnalyzeAndRank(message.data, sender.tab?.id);
-
-    case 'RANK_PRODUCTS':
-      return await handleRankProducts(message.data, sender.tab?.id);
+    case 'ANALYZE_PAGE':
+      return await handleAnalyzePage(message.data, sender.tab?.id);
 
     case 'CONTEXT_UPDATED':
       console.log('[Background] Context updated notification received');
@@ -54,7 +51,6 @@ async function handleAnalyzeConversation(data) {
   const apiKey = await storage.get('apiKey');
   if (!apiKey) {
     console.log('[Background] No API key configured, using basic analysis');
-    // Fall back to basic keyword analysis
     const basicAnalysis = performBasicAnalysis(conversation);
     await storeAnalysis(basicAnalysis, url, conversation.length);
     return { success: true, analysis: basicAnalysis, method: 'basic' };
@@ -63,14 +59,10 @@ async function handleAnalyzeConversation(data) {
   try {
     const client = new OpenAIClient(apiKey);
     const analysis = await client.analyzeShoppingIntent(conversation);
-    
-    // Store the AI analysis
     await storeAnalysis(analysis, url, conversation.length);
-    
     return { success: true, analysis, method: 'ai' };
   } catch (error) {
     console.error('[Background] AI analysis failed:', error);
-    // Fall back to basic analysis
     const basicAnalysis = performBasicAnalysis(conversation);
     await storeAnalysis(basicAnalysis, url, conversation.length);
     return { success: true, analysis: basicAnalysis, method: 'basic', warning: error.message };
@@ -97,20 +89,20 @@ async function storeAnalysis(analysis, url, messageCount) {
 }
 
 /**
- * Analyze current product AND rank alternatives - comprehensive analysis
+ * AI-powered page analysis - determines if page is shopping-related
+ * and analyzes products against user's ChatGPT context
  */
-async function handleAnalyzeAndRank(data, tabId) {
-  const { products, currentProduct, url, isDetailPage } = data;
+async function handleAnalyzePage(data, tabId) {
+  const { pageData, url, hostname } = data;
+
+  console.log('[Background] Analyzing page:', hostname);
 
   // Get ChatGPT context
   const context = await storage.get('chatgpt_context');
   if (!context || !context.isProductResearch) {
     console.log('[Background] No shopping context found');
     if (tabId) {
-      chrome.tabs.sendMessage(tabId, {
-        type: 'NO_CONTEXT',
-        message: 'No shopping research detected. Start a conversation on ChatGPT about what you\'re looking for!'
-      });
+      chrome.tabs.sendMessage(tabId, { type: 'NO_CONTEXT' });
     }
     return { success: false, error: 'No shopping context' };
   }
@@ -118,12 +110,9 @@ async function handleAnalyzeAndRank(data, tabId) {
   // Get API key
   const apiKey = await storage.get('apiKey');
   if (!apiKey) {
-    console.error('[Background] No API key configured');
+    console.log('[Background] No API key configured');
     if (tabId) {
-      chrome.tabs.sendMessage(tabId, {
-        type: 'NO_API_KEY',
-        message: 'Please configure your OpenAI API key in settings.'
-      });
+      chrome.tabs.sendMessage(tabId, { type: 'NO_API_KEY' });
     }
     return { success: false, error: 'No API key' };
   }
@@ -132,37 +121,35 @@ async function handleAnalyzeAndRank(data, tabId) {
   const shoppingIntent = context.shoppingIntent || {};
 
   try {
-    let currentProductAnalysis = null;
-    let recommendations = null;
+    // Use AI to analyze the page
+    const analysis = await client.analyzePage(shoppingIntent, pageData);
+    
+    console.log('[Background] Page analysis result:', analysis);
 
-    // If on a detail page, analyze the current product
-    if (isDetailPage && currentProduct) {
-      console.log('[Background] Analyzing current product:', currentProduct.name?.substring(0, 50));
-      currentProductAnalysis = await client.analyzeProduct(shoppingIntent, currentProduct);
+    if (!analysis.isShoppingPage && !analysis.isProductPage) {
+      if (tabId) {
+        chrome.tabs.sendMessage(tabId, { type: 'NOT_A_SHOPPING_PAGE' });
+      }
+      return { success: true, isShoppingPage: false };
     }
 
-    // Rank all products on the page
-    if (products.length > 0) {
-      console.log(`[Background] Ranking ${products.length} products`);
-      recommendations = await client.rankProducts(shoppingIntent, products);
-    }
-
-    // Send comprehensive results to content script
+    // Send results to content script
     if (tabId) {
       chrome.tabs.sendMessage(tabId, {
-        type: 'ANALYSIS_COMPLETE',
+        type: 'PAGE_ANALYSIS_COMPLETE',
         data: {
           context: context,
-          currentProduct: currentProduct,
-          currentProductAnalysis: currentProductAnalysis,
-          recommendations: recommendations
+          currentProduct: analysis.product,
+          productAnalysis: analysis.productAnalysis,
+          recommendations: analysis.recommendations,
+          pageType: analysis.pageType
         }
       });
     }
 
     return { success: true };
   } catch (error) {
-    console.error('[Background] Analysis failed:', error);
+    console.error('[Background] Page analysis failed:', error);
     if (tabId) {
       chrome.tabs.sendMessage(tabId, {
         type: 'ANALYSIS_ERROR',
@@ -179,7 +166,6 @@ async function handleAnalyzeAndRank(data, tabId) {
 function performBasicAnalysis(conversation) {
   const allText = conversation.map(m => m.content).join(' ').toLowerCase();
   
-  // Product keywords
   const productKeywords = [
     'buy', 'purchase', 'looking for', 'recommend', 'suggestion',
     'best', 'top', 'review', 'price', 'budget', 'affordable',
@@ -191,20 +177,15 @@ function performBasicAnalysis(conversation) {
   const matchedKeywords = productKeywords.filter(kw => allText.includes(kw));
   const isProductResearch = matchedKeywords.length >= 2;
   
-  // Extract requirements with more flexible matching
   const requirements = [];
   const requirementPatterns = [
     { pattern: /no\s+(\w+\s+)?plastic/gi, req: 'no plastic parts' },
     { pattern: /without\s+(\w+\s+)?plastic/gi, req: 'no plastic parts' },
     { pattern: /plastic.?free/gi, req: 'no plastic parts' },
-    { pattern: /no\s+(\w+\s+)?metal/gi, req: 'no metal parts' },
     { pattern: /stainless\s+steel/gi, req: 'stainless steel preferred' },
     { pattern: /under\s+\$?\d+/gi, req: 'budget conscious' },
-    { pattern: /budget/gi, req: 'budget conscious' },
     { pattern: /quiet/gi, req: 'low noise' },
-    { pattern: /energy\s+efficient/gi, req: 'energy efficient' },
     { pattern: /compact|small|portable/gi, req: 'compact size' },
-    { pattern: /durable|long.?lasting/gi, req: 'durability important' },
   ];
   
   requirementPatterns.forEach(({ pattern, req }) => {
@@ -213,11 +194,9 @@ function performBasicAnalysis(conversation) {
     }
   });
   
-  // Extract price range
   let priceRange = null;
   const priceMatch = allText.match(/\$(\d+)\s*[-–to]+\s*\$?(\d+)/i) ||
-                     allText.match(/under\s*\$?(\d+)/i) ||
-                     allText.match(/budget.*?\$(\d+)/i);
+                     allText.match(/under\s*\$?(\d+)/i);
   if (priceMatch) {
     priceRange = {
       min: 0,
@@ -225,16 +204,10 @@ function performBasicAnalysis(conversation) {
     };
   }
   
-  // Try to identify product type
   let productType = null;
   const productTypes = [
-    'espresso machine', 'coffee maker', 'coffee machine',
-    'laptop', 'computer', 'phone', 'smartphone',
-    'headphones', 'earbuds', 'monitor', 'display',
-    'keyboard', 'mouse', 'tablet', 'watch', 'smartwatch',
-    'camera', 'tv', 'television', 'speaker', 'soundbar',
-    'refrigerator', 'washer', 'dryer', 'dishwasher',
-    'vacuum', 'air purifier', 'blender', 'mixer'
+    'espresso machine', 'coffee maker', 'laptop', 'phone',
+    'headphones', 'monitor', 'tablet', 'watch', 'camera'
   ];
   
   for (const pt of productTypes) {
@@ -257,68 +230,12 @@ function performBasicAnalysis(conversation) {
   };
 }
 
-/**
- * Handle product ranking request from shopping pages (legacy support)
- */
-async function handleRankProducts(data, tabId) {
-  const { products, url } = data;
-
-  // Get ChatGPT context
-  const context = await storage.get('chatgpt_context');
-  if (!context || !context.isProductResearch) {
-    console.log('[Background] No shopping context found');
-    if (tabId) {
-      chrome.tabs.sendMessage(tabId, {
-        type: 'NO_CONTEXT',
-        message: 'No shopping research detected. Start a conversation on ChatGPT about what you\'re looking for!'
-      });
-    }
-    return { success: false, error: 'No shopping context' };
+// Listen for extension installation - only open options on FIRST install
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details.reason === 'install') {
+    console.log('[Background] Extension installed for the first time');
+    chrome.runtime.openOptionsPage();
+  } else if (details.reason === 'update') {
+    console.log('[Background] Extension updated to version', chrome.runtime.getManifest().version);
   }
-
-  // Get API key
-  const apiKey = await storage.get('apiKey');
-  if (!apiKey) {
-    console.error('[Background] No API key configured');
-    if (tabId) {
-      chrome.tabs.sendMessage(tabId, {
-        type: 'NO_API_KEY',
-        message: 'Please configure your OpenAI API key in settings.'
-      });
-    }
-    return { success: false, error: 'No API key' };
-  }
-
-  // Rank products using AI
-  const client = new OpenAIClient(apiKey);
-  try {
-    const shoppingIntent = context.shoppingIntent || {};
-    const ranked = await client.rankProducts(shoppingIntent, products);
-
-    // Send results to content script
-    if (tabId) {
-      chrome.tabs.sendMessage(tabId, {
-        type: 'PRODUCTS_RANKED',
-        data: ranked,
-        context: context
-      });
-    }
-    
-    return { success: true };
-  } catch (error) {
-    console.error('[Background] Ranking failed:', error);
-    if (tabId) {
-      chrome.tabs.sendMessage(tabId, {
-        type: 'RANKING_ERROR',
-        error: error.message
-      });
-    }
-    return { success: false, error: error.message };
-  }
-}
-
-// Listen for extension installation
-chrome.runtime.onInstalled.addListener(() => {
-  console.log('[Background] Extension installed');
-  chrome.runtime.openOptionsPage();
 });
