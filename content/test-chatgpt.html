@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>ChatGPT Detection Test</title>
+  <style>
+    body { font-family: Arial; padding: 20px; }
+    .test { margin: 10px 0; padding: 10px; background: #f0f0f0; }
+    .success { background: #d4edda; }
+    .error { background: #f8d7da; }
+  </style>
+</head>
+<body>
+  <h1>ChatGPT Detection Test</h1>
+  <p>Open this page while on ChatGPT, then run the test below.</p>
+  
+  <div id="results"></div>
+  
+  <button onclick="runTest()">Run Detection Test</button>
+  
+  <script>
+    function runTest() {
+      const results = document.getElementById('results');
+      results.innerHTML = '<h2>Testing...</h2>';
+      
+      // Test all methods
+      const tests = [
+        {
+          name: 'Method 1: data-message-author-role',
+          selector: '[data-message-author-role]',
+          test: () => {
+            const els = document.querySelectorAll('[data-message-author-role]');
+            return {
+              count: els.length,
+              sample: els.length > 0 ? {
+                role: els[0].getAttribute('data-message-author-role'),
+                text: els[0].textContent.substring(0, 100)
+              } : null
+            };
+          }
+        },
+        {
+          name: 'Method 2: .group.w-full',
+          selector: '.group.w-full',
+          test: () => {
+            const els = document.querySelectorAll('.group.w-full');
+            return {
+              count: els.length,
+              sample: els.length > 0 ? {
+                text: els[0].textContent.substring(0, 100)
+              } : null
+            };
+          }
+        },
+        {
+          name: 'Method 3: .text-base',
+          selector: '.text-base',
+          test: () => {
+            const els = document.querySelectorAll('.text-base');
+            return {
+              count: els.length,
+              sample: els.length > 0 ? {
+                text: els[0].textContent.substring(0, 100)
+              } : null
+            };
+          }
+        }
+      ];
+      
+      let html = '<h2>Test Results:</h2>';
+      
+      tests.forEach(test => {
+        try {
+          const result = test.test();
+          const success = result.count > 0;
+          html += `
+            <div class="test ${success ? 'success' : 'error'}">
+              <strong>${test.name}</strong><br>
+              Found: ${result.count} elements<br>
+              ${result.sample ? `Sample: ${JSON.stringify(result.sample, null, 2)}` : 'No sample'}
+            </div>
+          `;
+        } catch (e) {
+          html += `
+            <div class="test error">
+              <strong>${test.name}</strong><br>
+              Error: ${e.message}
+            </div>
+          `;
+        }
+      });
+      
+      results.innerHTML = html;
+    }
+    
+    // Auto-run if on ChatGPT
+    if (window.location.hostname === 'chat.openai.com') {
+      setTimeout(runTest, 1000);
+    }
+  </script>
+</body>
+</html>
+

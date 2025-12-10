@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "ChatShop - AI Shopping Assistant",
+  "version": "0.1.0",
+  "description": "AI-powered product research based on ChatGPT conversations. Get personalized product recommendations automatically.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://chat.openai.com/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://chat.openai.com/*"],
+      "js": [
+        "lib/storage.js",
+        "content/chatgpt.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": [
+        "lib/storage.js",
+        "lib/product-parser.js",
+        "lib/honey-popup.js",
+        "content/product.js"
+      ],
+      "run_at": "document_idle",
+      "exclude_matches": ["https://chat.openai.com/*"]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["lib/*.js"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "action": {
+    "default_popup": "popup/popup.html"
+  },
+  "options_page": "options/options.html"
+}
+

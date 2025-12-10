@@ -1,0 +1,10 @@
+{
+  "name": "chatshop-extension",
+  "version": "0.1.0",
+  "description": "AI-powered product research Chrome extension",
+  "scripts": {
+    "setup-api-key": "node scripts/setup-api-key.js"
+  },
+  "private": true
+}
+

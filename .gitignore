@@ -1,0 +1,18 @@
+node_modules/
+.DS_Store
+*.log
+.env
+.env.local
+dist/
+build/
+*.zip
+.vscode/
+.idea/
+*.pem
+*.key
+
+# Don't commit API keys
+**/api-keys.json
+**/secrets.json
+set-api-key-in-console.js
+
