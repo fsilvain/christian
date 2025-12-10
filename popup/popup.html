@@ -8,39 +8,70 @@
 </head>
 <body>
   <div class="container">
-    <div class="header">
-      <h1>🎯 ChatShop</h1>
-      <p class="subtitle">AI Shopping Assistant</p>
-    </div>
-
-    <div class="status" id="status">
-      <div class="status-item">
-        <span class="status-label">Status:</span>
-        <span class="status-value" id="statusText">Checking...</span>
+    <header class="header">
+      <div class="header-brand">
+        <span class="logo">🎯</span>
+        <h1>ChatShop</h1>
       </div>
+      <button id="settingsBtn" class="btn-icon" title="Settings">⚙️</button>
+    </header>
+
+    <div id="statusBar" class="status-bar">
+      <span class="status-dot"></span>
+      <span id="statusText">Checking...</span>
     </div>
 
-    <div class="section">
-      <h2>Settings</h2>
-      <button id="openOptions" class="btn btn-primary">Open Settings</button>
-    </div>
-
-    <div class="section">
+    <!-- Shopping Context Section -->
+    <section id="contextSection" class="section">
       <div class="section-header">
-        <h2>Shopping Context</h2>
-        <button id="refreshContext" class="btn-icon" title="Refresh">🔄</button>
+        <span class="section-icon">🛒</span>
+        <h2>What You're Looking For</h2>
       </div>
-      <div id="conversationInfo" class="info-box">
-        Loading...
+      <div id="contextContent" class="section-content">
+        <div class="empty-state">
+          <p>No shopping research detected</p>
+          <p class="hint">Chat with ChatGPT about products you want to buy</p>
+        </div>
       </div>
-    </div>
+    </section>
 
-    <div class="footer">
-      <p class="version">v0.1.0</p>
-    </div>
+    <!-- Current Page Analysis -->
+    <section id="pageSection" class="section">
+      <div class="section-header">
+        <span class="section-icon">🔍</span>
+        <h2>Current Page</h2>
+      </div>
+      <div id="pageContent" class="section-content">
+        <div class="empty-state">
+          <p>Navigate to a shopping page</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Product Analysis -->
+    <section id="productSection" class="section hidden">
+      <div class="section-header">
+        <span class="section-icon">📊</span>
+        <h2>Product Analysis</h2>
+      </div>
+      <div id="productContent" class="section-content"></div>
+    </section>
+
+    <!-- Recommendations -->
+    <section id="recommendationsSection" class="section hidden">
+      <div class="section-header">
+        <span class="section-icon">⭐</span>
+        <h2>Recommendations</h2>
+      </div>
+      <div id="recommendationsContent" class="section-content"></div>
+    </section>
+
+    <footer class="footer">
+      <span class="version">v0.1.0</span>
+      <button id="refreshBtn" class="btn-text">🔄 Refresh</button>
+    </footer>
   </div>
 
   <script src="popup.js"></script>
 </body>
 </html>
-
