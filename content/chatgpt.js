@@ -1,23 +1,29 @@
 // Content Script for ChatGPT Pages
-// Continuously scrapes conversation context
+// Continuously scrapes conversation context and uses AI to understand shopping intent
 
 const storage = new StorageManager();
-let lastContextHash = '';
+let lastConversationHash = '';
+let isAnalyzing = false;
+let lastAnalysisTime = 0;
+const ANALYSIS_COOLDOWN = 10000; // Don't re-analyze more than once per 10 seconds
 
-// Check if we're on ChatGPT
-//if (window.location.hostname === 'chat.openai.com') {
-if (window.location.hostname === 'https://chatgpt.com/') {
-  console.log('[ChatGPT] Content script loaded');
+// Check if we're on ChatGPT (supports both domains)
+const hostname = window.location.hostname;
+if (hostname === 'chat.openai.com' || hostname === 'chatgpt.com') {
+  console.log('[ChatShop] Content script loaded on ChatGPT');
 
-  // Initial scrape
-  scrapeAndStoreContext();
+  // Initial scrape after short delay (let page fully render)
+  setTimeout(scrapeAndAnalyze, 2000);
 
-  // Continuous scraping every 3 seconds
-  setInterval(scrapeAndStoreContext, 3000);
+  // Continuous monitoring every 5 seconds (reduced from 3 to lower noise)
+  setInterval(scrapeAndAnalyze, 5000);
 
-  // Also watch for DOM changes
+  // Watch for significant DOM changes (new messages)
+  let mutationTimeout = null;
   const observer = new MutationObserver(() => {
-    scrapeAndStoreContext();
+    // Debounce mutations to avoid excessive calls
+    if (mutationTimeout) clearTimeout(mutationTimeout);
+    mutationTimeout = setTimeout(scrapeAndAnalyze, 1000);
   });
 
   observer.observe(document.body, {
@@ -26,197 +32,183 @@ if (window.location.hostname === 'https://chatgpt.com/') {
   });
 }
 
-async function scrapeAndStoreContext() {
+async function scrapeAndAnalyze() {
   try {
-    const messages = extractConversation();
+    const conversation = extractConversation();
     
-    // If no messages found, still store empty context to show extension is active
-    if (messages.length === 0) {
-      console.log('[ChatGPT] No messages found yet, waiting for conversation...');
-      // Store a minimal context to indicate we're monitoring
+    if (conversation.length === 0) {
+      // Store minimal context showing we're active but no conversation yet
       await storage.set({
         chatgpt_context: {
-          criteria: {
-            productType: null,
-            requirements: [],
-            priceRange: null,
-            exclusions: [],
-            rawText: '',
-            monitoring: true
-          },
+          isProductResearch: false,
+          shoppingIntent: null,
+          rawConversation: '',
           lastUpdated: Date.now(),
           url: window.location.href,
-          messageCount: 0
+          messageCount: 0,
+          status: 'monitoring'
         }
       });
       return;
     }
+
+    // Create hash to detect changes
+    const conversationText = conversation.map(m => `${m.role}:${m.content}`).join('|');
+    const conversationHash = hashString(conversationText);
     
-    const criteria = extractCriteria(messages);
+    // Skip if conversation hasn't changed
+    if (conversationHash === lastConversationHash) {
+      return;
+    }
+    
+    lastConversationHash = conversationHash;
+    
+    // Check cooldown to avoid excessive API calls
+    const now = Date.now();
+    if (isAnalyzing || (now - lastAnalysisTime) < ANALYSIS_COOLDOWN) {
+      console.log('[ChatShop] Skipping analysis (cooldown or already analyzing)');
+      return;
+    }
 
-    // Only update if context changed
-    const contextHash = JSON.stringify(criteria);
-    if (contextHash === lastContextHash) return;
-
-    lastContextHash = contextHash;
-
-    // Store lightweight context
+    console.log('[ChatShop] Conversation changed, requesting AI analysis...');
+    console.log('[ChatShop] Messages found:', conversation.length);
+    
+    // Store raw conversation immediately (before AI analysis)
+    const rawText = conversation.map(m => m.content).join('\n\n');
     await storage.set({
       chatgpt_context: {
-        criteria,
+        isProductResearch: null, // Will be determined by AI
+        shoppingIntent: null,
+        rawConversation: rawText.substring(0, 5000), // Keep more context
         lastUpdated: Date.now(),
         url: window.location.href,
-        messageCount: messages.length
+        messageCount: conversation.length,
+        status: 'analyzing'
       }
     });
 
-    console.log('[ChatGPT] Context updated:', criteria);
-    console.log('[ChatGPT] Messages found:', messages.length);
-
-    // Notify background
+    // Request AI analysis from background worker
+    isAnalyzing = true;
+    lastAnalysisTime = now;
+    
     chrome.runtime.sendMessage({
-      type: 'CONTEXT_UPDATED',
-      data: { criteria }
+      type: 'ANALYZE_CONVERSATION',
+      data: {
+        conversation: conversation.slice(-20), // Last 20 messages for context
+        url: window.location.href
+      }
+    }, (response) => {
+      isAnalyzing = false;
+      if (response?.success) {
+        console.log('[ChatShop] AI analysis complete:', response.analysis);
+      } else {
+        console.log('[ChatShop] AI analysis skipped or failed:', response?.error || 'No API key');
+      }
     });
+
   } catch (error) {
-    console.error('[ChatGPT] Error scraping context:', error);
+    isAnalyzing = false;
+    console.error('[ChatShop] Error in scrapeAndAnalyze:', error);
   }
 }
 
 function extractConversation() {
-  // Try multiple selectors (ChatGPT UI may change frequently)
   const messages = [];
-  
-  // Method 1: Try data-message-author-role attribute
+  const seenContent = new Set(); // Deduplicate
+
+  // Method 1: Try data-message-author-role attribute (most reliable)
   const roleElements = document.querySelectorAll('[data-message-author-role]');
   if (roleElements.length > 0) {
     roleElements.forEach(el => {
       const role = el.getAttribute('data-message-author-role');
-      const content = el.textContent.trim();
-      if (content && (role === 'user' || role === 'assistant')) {
-        messages.push({ role, content });
-      }
-    });
-  }
-  
-  // Method 2: Try message groups (newer ChatGPT UI)
-  if (messages.length === 0) {
-    const messageGroups = document.querySelectorAll('.group.w-full');
-    messageGroups.forEach(group => {
-      const roleEl = group.querySelector('[data-message-author-role]');
-      if (roleEl) {
-        const role = roleEl.getAttribute('data-message-author-role');
-        const content = group.textContent.trim();
-        if (content && (role === 'user' || role === 'assistant')) {
+      // Get the actual message content, not the entire element
+      const contentEl = el.querySelector('.markdown, .whitespace-pre-wrap') || el;
+      const content = contentEl.textContent.trim();
+      
+      if (content && content.length > 5 && (role === 'user' || role === 'assistant')) {
+        const key = `${role}:${content.substring(0, 100)}`;
+        if (!seenContent.has(key)) {
+          seenContent.add(key);
           messages.push({ role, content });
         }
       }
     });
   }
-  
-  // Method 3: Try text-base elements (fallback)
+
+  // Method 2: Try article elements (newer ChatGPT UI structure)
   if (messages.length === 0) {
-    const textElements = document.querySelectorAll('.text-base');
-    textElements.forEach((el, index) => {
-      // Try to determine role from context
-      const parent = el.closest('[class*="group"]') || el.parentElement;
-      const role = parent?.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role') ||
-                  (el.textContent.toLowerCase().includes('you') ? 'user' : 'assistant');
-      const content = el.textContent.trim();
-      if (content && content.length > 10) { // Filter out very short content
-        messages.push({ role, content });
-      }
-    });
-  }
-  
-  // Method 4: Try any div with message-like content (last resort)
-  if (messages.length === 0) {
-    const allDivs = document.querySelectorAll('div');
-    allDivs.forEach(div => {
-      const text = div.textContent.trim();
-      // Look for user-like patterns
-      if (text.length > 20 && text.length < 2000) {
-        const hasQuestion = text.includes('?') || text.includes('need') || text.includes('want');
-        if (hasQuestion) {
-          messages.push({ role: 'user', content: text });
+    const articles = document.querySelectorAll('article[data-testid]');
+    articles.forEach(article => {
+      const roleAttr = article.querySelector('[data-message-author-role]');
+      const role = roleAttr?.getAttribute('data-message-author-role') || 'unknown';
+      const content = article.textContent.trim();
+      
+      if (content && content.length > 10 && (role === 'user' || role === 'assistant')) {
+        const key = `${role}:${content.substring(0, 100)}`;
+        if (!seenContent.has(key)) {
+          seenContent.add(key);
+          messages.push({ role, content });
         }
       }
     });
   }
 
-  console.log('[ChatGPT] Extracted messages:', messages.length);
-  return messages;
-}
-
-function extractCriteria(messages) {
-  // Extract user requirements from conversation
-  const userMessages = messages.filter(m => m.role === 'user');
-  const allText = userMessages.map(m => m.content).join(' ').toLowerCase();
-
-  return {
-    productType: extractProductType(allText),
-    requirements: extractRequirements(allText),
-    priceRange: extractPriceRange(allText),
-    exclusions: extractExclusions(allText),
-    rawText: allText.substring(0, 500) // Keep first 500 chars for context
-  };
-}
-
-function extractProductType(text) {
-  const productKeywords = [
-    'espresso machine', 'coffee maker', 'laptop', 'phone', 'headphones',
-    'monitor', 'keyboard', 'mouse', 'tablet', 'watch'
-  ];
-  for (const keyword of productKeywords) {
-    if (text.includes(keyword)) {
-      return keyword;
-    }
-  }
-  return null;
-}
-
-function extractRequirements(text) {
-  const requirements = [];
-  if (text.includes('no plastic') || text.includes('without plastic')) {
-    requirements.push('no_plastic');
-  }
-  if (text.includes('no heavy metal') || text.includes('without heavy metal')) {
-    requirements.push('no_heavy_metals');
-  }
-  if (text.includes('stainless steel')) {
-    requirements.push('stainless_steel');
-  }
-  return requirements;
-}
-
-function extractPriceRange(text) {
-  const priceMatch = text.match(/\$?(\d+)\s*-\s*\$?(\d+)/) ||
-                    text.match(/under\s*\$?(\d+)/) ||
-                    text.match(/\$?(\d+)\s*or\s*less/);
-  if (priceMatch) {
-    return {
-      min: priceMatch[1] ? parseInt(priceMatch[1]) : 0,
-      max: priceMatch[2] ? parseInt(priceMatch[2]) : parseInt(priceMatch[1])
-    };
-  }
-  return null;
-}
-
-function extractExclusions(text) {
-  const exclusions = [];
-  if (text.includes('not') || text.includes('avoid') || text.includes('exclude')) {
-    // Extract excluded items
-    const excludePatterns = [
-      /avoid\s+([^,\.]+)/gi,
-      /not\s+([^,\.]+)/gi,
-      /exclude\s+([^,\.]+)/gi
-    ];
-    excludePatterns.forEach(pattern => {
-      const matches = text.matchAll(pattern);
-      for (const match of matches) {
-        exclusions.push(match[1].trim());
+  // Method 3: Try finding turn containers
+  if (messages.length === 0) {
+    const turns = document.querySelectorAll('[data-testid^="conversation-turn"]');
+    turns.forEach(turn => {
+      const isUser = turn.querySelector('[data-message-author-role="user"]');
+      const isAssistant = turn.querySelector('[data-message-author-role="assistant"]');
+      const role = isUser ? 'user' : (isAssistant ? 'assistant' : null);
+      
+      if (role) {
+        const content = turn.textContent.trim();
+        if (content && content.length > 10) {
+          const key = `${role}:${content.substring(0, 100)}`;
+          if (!seenContent.has(key)) {
+            seenContent.add(key);
+            messages.push({ role, content });
+          }
+        }
       }
     });
   }
-  return exclusions;
+
+  // Method 4: Fallback - look for message-like patterns in main content
+  if (messages.length === 0) {
+    const mainContent = document.querySelector('main');
+    if (mainContent) {
+      // Look for text blocks that look like messages
+      const textBlocks = mainContent.querySelectorAll('.text-base, .markdown, .prose');
+      textBlocks.forEach(block => {
+        const content = block.textContent.trim();
+        if (content && content.length > 20 && content.length < 10000) {
+          // Try to guess if it's a user message
+          const parent = block.closest('[data-message-author-role]');
+          const role = parent?.getAttribute('data-message-author-role') || 'unknown';
+          
+          if (role === 'user' || role === 'assistant') {
+            const key = `${role}:${content.substring(0, 100)}`;
+            if (!seenContent.has(key)) {
+              seenContent.add(key);
+              messages.push({ role, content });
+            }
+          }
+        }
+      });
+    }
+  }
+
+  return messages;
+}
+
+// Simple hash function for change detection
+function hashString(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    const char = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash; // Convert to 32bit integer
+  }
+  return hash.toString();
 }

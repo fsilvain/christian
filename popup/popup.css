@@ -71,9 +71,30 @@ body {
 }
 
 .section h2 {
-  margin: 0 0 12px 0;
+  margin: 0;
   font-size: 16px;
   color: #333;
+}
+
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.btn-icon {
+  background: none;
+  border: none;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+  transition: background 0.2s;
+}
+
+.btn-icon:hover {
+  background: #f0f0f0;
 }
 
 .btn {
@@ -110,6 +131,39 @@ body {
 
 .info-item:last-child {
   margin-bottom: 0;
+}
+
+.info-item.success {
+  color: #28a745;
+}
+
+.info-item.summary {
+  font-style: italic;
+  color: #555;
+  background: #f0f0f0;
+  padding: 8px;
+  border-radius: 4px;
+  margin: 8px 0;
+}
+
+.info-item.meta {
+  color: #888;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #eee;
+}
+
+.info-item.hint {
+  color: #667eea;
+}
+
+.tag {
+  display: inline-block;
+  background: #fff3cd;
+  color: #856404;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
 }
 
 .footer {

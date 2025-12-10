@@ -10,11 +10,12 @@
   ],
   "host_permissions": [
     "https://chat.openai.com/*",
+    "https://chatgpt.com/*",
     "https://*/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://chat.openai.com/*"],
+      "matches": ["https://chat.openai.com/*", "https://chatgpt.com/*"],
       "js": [
         "lib/storage.js",
         "content/chatgpt.js"
@@ -30,7 +31,7 @@
         "content/product.js"
       ],
       "run_at": "document_idle",
-      "exclude_matches": ["https://chat.openai.com/*"]
+      "exclude_matches": ["https://chat.openai.com/*", "https://chatgpt.com/*"]
     }
   ],
   "web_accessible_resources": [
